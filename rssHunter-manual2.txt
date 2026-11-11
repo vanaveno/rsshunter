@@ -1,0 +1,417 @@
+Tady je **kompletní popis projektu rssHunter (RH)** ve stejném stylu, jaký máte u FeedHunteru. Můžete si to zkopírovat jako dokumentaci.
+
+---
+
+# 🎯 rssHunter (RH) — kompletní popis projektu
+
+Níže je **kompletní popis rssHunteru** — co to je, jak funguje, jaké má soubory, jak to běží na Raspberry Pi a jak spolupracuje s FeedHunterem (PC).
+
+---
+
+## 📖 Co je rssHunter
+
+**rssHunter** je **lehký, nepřetržitě běžící sběrač RSS článků** na Raspberry Pi Zero 2 W. Jeho jediným úkolem je stahovat RSS feedy z definovaných zdrojů, filtrovat nechtěné kategorie (sport, celebrity) a ukládat články do lokální SQLite databáze. Následně je vystavuje přes HTTP server (exporter), aby si je mohl stáhnout výkonný PC (FeedHunter) ke zpracování AI.
+
+**Cíl:** Být energeticky nenáročný a spolehlivý "sběrač", který běží nonstop, i když je PC vypnuté. Data se hromadí a čekají, dokud si o ně PC neřekne.
+
+---
+
+## 🏗️ Architektura
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  RASPBERRY ZERO (non-stop)                                  │
+│                                                             │
+│  ┌──────────────────────┐  ┌──────────────────────┐        │
+│  │ hunter.py (daemon)   │  │  SQLite (rss.db)     │        │
+│  │  - stahuje RSS       │→ │  - articles (fronta) │        │
+│  │  - každých 30 min    │  │  - processed_articles│        │
+│  │  - filtruje balast   │  │  - status: pending   │        │
+│  └──────────────────────┘  └──────────────────────┘        │
+│                                      ↓                      │
+│  ┌──────────────────────────────────────────────┐          │
+│  │ exporter.py (HTTP server :8092)              │          │
+│  │  - GET /export → vrátí pending články        │          │
+│  │  - POST /ack   → přesune do archivu          │          │
+│  └──────────────────────────────────────────────┘          │
+│                                      ↓                      │
+│  ┌──────────────────────────────────────────────┐          │
+│  │ viewer.py (HTML UI :8093)                    │          │
+│  │  - tmavý přehled databáze                    │          │
+│  │  - filtry, proklikatelné kategorie           │          │
+│  └──────────────────────────────────────────────┘          │
+└─────────────────────┬───────────────────────────────────────┘
+                      │ LAN (HTTP)
+                      ▼
+┌─────────────────────────────────────────────────────────────┐
+│  PC (FeedHunter)                                            │
+│  - stáhne data přes /export                                 │
+│  - uloží do PostgreSQL                                      │
+│  - zpracuje AI (BERT + Ollama)                              │
+│  - pošle ACK zpět na Zero                                   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 🔄 Jak to funguje — tok dat
+
+### 1. Sběr (Zero)
+
+```
+1. hunter.py (systemd daemon) se probudí každých 30 minut
+2. Projde RSS_FEEDS z feeds.py
+3. Pro každý feed:
+   a. Stáhne XML (feedparser)
+   b. Projde články, vyfiltruje blacklist/whitelist (blocked.py)
+   c. Detekuje jazyk (TLD, heuristika)
+   d. Uloží do SQLite (articles, status='pending')
+4. Po dokončení spí 30 minut
+5. Jednou denně uklidí staré články (prune_old)
+```
+
+### 2. Export (Zero → PC)
+
+```
+1. PC zavolá GET http://zero:8092/export?limit=500
+2. exporter.py:
+   a. Vybere pending články
+   b. Vygeneruje batch_id
+   c. Označí je jako 'exported'
+   d. Vrátí JSON s články
+3. PC data uloží do PostgreSQL
+4. PC zavolá POST http://zero:8092/ack {"batch_id": "..."}
+5. exporter.py:
+   a. Přesune články z 'articles' do 'processed_articles' (archiv)
+   b. Smaže je z fronty
+   c. Vrátí potvrzení
+```
+
+### 3. Monitoring (Zero)
+
+```
+1. Uživatel otevře http://zero:8093/
+2. viewer.py načte data z rss.db
+3. Zobrazí tabulku s filtry:
+   - Podle zdroje (klikatelné)
+   - Podle kategorie (klikatelné)
+   - Fulltext v titulku
+   - Datum (dnes, včera, týden)
+4. Řazení podle data publikace (nejnovější nahoře)
+```
+
+### 4. Filtrace balastu
+
+```
+1. Každý článek má kategorie (z RSS nebo szn:sections)
+2. blocked.py:
+   a. is_blocked() → blacklist (sport, celebrity, ...)
+   b. is_allowed() → whitelist (pokud je v feeds.py nastaven)
+3. Pokud článek neprojde → zahodí se (neuloží se)
+4. Ušetří to místo v DB i přenos dat na PC
+```
+
+---
+
+## 📁 Soubory projektu
+
+```
+rssHunter/
+├── hunter.py                  # Hlavní daemon (stahuje RSS)
+├── db.py                      # SQLite operace (CRUD, retence)
+├── feeds.py                   # Seznam RSS feedů (dict formát)
+├── blocked.py                 # Blacklist + whitelist kategorií
+├── exporter.py                # HTTP server (:8092) pro PC
+├── viewer.py                  # HTML UI (:8093) pro monitoring
+├── rss.db                     # SQLite databáze (WAL mode)
+├── rssHunter-manual2.txt      # Manuál (tento dokument)
+├── migrate.py                 # Migrace schématu (volitelné)
+├── requirements.txt           # Python závislosti (feedparser)
+├── venv/                      # Python virtual environment
+│
+└── systemd/
+    ├── rsshunter.service      # Systemd služba pro hunter.py
+    ├── rsshunter-exporter.service # Systemd služba pro exporter.py
+    └── rsshunter-viewer.service   # Systemd služba pro viewer.py
+```
+
+---
+
+## 🐍 Python moduly
+
+### `hunter.py` — Sběrač RSS
+
+| Funkce | Co dělá |
+|---|---|
+| `main()` | Hlavní smyčka (spustí init_db, pak každých 30 min run_once) |
+| `run_once()` | Projde všechny feedy, stáhne, uloží |
+| `fetch_feed()` | Stáhne jeden feed, vrátí řádky pro DB |
+| `get_categories()` | Standardní RSS tagy |
+| `get_categories_szn()` | **Nové:** szn:sections (Novinky, Seznam) |
+| `_parse_szn_sections()` | Parsuje XML přes ElementTree |
+| `get_language()` | Detekce jazyka (TLD, RSS lang, heuristika) |
+| `article_id()` | SHA1 hash z guid/link |
+| `parse_date()` | ISO 8601 z RSS data |
+| `get_content()` | Plný text (content:encoded nebo summary) |
+| `get_author()` | Autor (author, dc:creator) |
+
+### `db.py` — SQLite operace
+
+| Funkce | Co dělá |
+|---|---|
+| `connect()` | Připojení s WAL mode |
+| `init_db()` | Vytvoří tabulky (articles, processed_articles) |
+| `insert_articles()` | INSERT OR IGNORE (vrátí nová ID) |
+| `export_pending_batch()` | Vybere pending články pro export |
+| `mark_exported()` | Označí jako exported + batch_id |
+| `stats()` | Statistiky (pending, exported, total, processed) |
+| `prune_old()` | Smaže staré články (retence 30 dní) |
+| `ack_batch()` | Přesune exported → processed_articles |
+| `get_batch_info()` | Info o dávce (pro debugging) |
+
+### `exporter.py` — HTTP server
+
+| Endpoint | Co dělá |
+|---|---|
+| `GET /health` | Ověření, že server běží |
+| `GET /stats` | Statistiky fronty |
+| `GET /export?limit=N` | Vrátí pending články + batch_id |
+| `GET /batch/{id}` | Re-export konkrétní dávky |
+| `GET /batch/{id}/info` | Info o dávce |
+| `POST /ack` | Potvrzení dávky (přesun do archivu) |
+
+### `viewer.py` — HTML UI
+
+| Endpoint | Co dělá |
+|---|---|
+| `GET /` | Přehled (zdroje + poslední články) |
+| `GET /?source=novinky.cz` | Filtr podle zdroje |
+| `GET /?category=Domácí` | Filtr podle kategorie |
+| `GET /?q=babiš` | Fulltext v titulku |
+| `GET /?date=today` | Dnes / včera / týden |
+
+### `blocked.py` — Filtrace
+
+| Funkce | Co dělá |
+|---|---|
+| `is_blocked()` | Blacklist (sport, celebrity, ...) |
+| `is_allowed()` | Whitelist (pokud je nastaven v feeds.py) |
+| `should_skip()` | Kombinace obou |
+| `filter_blocked()` | Odfiltruje seznam článků (zpětná kompatibilita) |
+
+### `feeds.py` — Konfigurace feedů
+
+```python
+RSS_FEEDS = {
+    "novinky.cz": {
+        "url": "https://www.novinky.cz/rss",
+        "type": "news",
+        "enabled": True,
+        "template": "szn",              # standard / szn
+        "allow": ["evropa", "zahraničí", "domácí", "politika"],
+    },
+    "bbc.com": {
+        "url": "https://feeds.bbci.co.uk/news/rss.xml",
+        "type": "news",
+        "enabled": True,
+        "template": "standard",
+        "allow": None,                  # None = vše kromě blacklistu
+    },
+    # ...
+}
+```
+
+---
+
+## 🗄️ Databáze (SQLite)
+
+### Tabulky
+
+| Tabulka | Co obsahuje |
+|---|---|
+| `articles` | Fronta (pending + exported) |
+| `processed_articles` | Archiv (už zpracované PC) |
+
+### Sloupce `articles`
+
+| Sloupec | Typ | Popis |
+|---|---|---|
+| `id` | TEXT | SHA1 hash (PK) |
+| `source` | TEXT | Název zdroje (novinky.cz) |
+| `title` | TEXT | Titulek |
+| `link` | TEXT | URL článku |
+| `summary` | TEXT | Krátký popis |
+| `content` | TEXT | Plný text (pokud je v RSS) |
+| `author` | TEXT | Autor |
+| `category_raw` | TEXT | Kategorie (news:Sport, ...) |
+| `lang` | TEXT | Jazyk (cs, en, ...) |
+| `published` | TEXT | Datum publikace (ISO 8601) |
+| `fetched_at` | TEXT | Datum stažení (ISO 8601) |
+| `status` | TEXT | pending / exported |
+| `batch_id` | TEXT | ID dávky (při exportu) |
+| `exported_at` | TEXT | Datum exportu |
+
+### Sloupce `processed_articles`
+
+Stejné jako `articles` + navíc:
+
+| Sloupec | Popis |
+|---|---|
+| `category` | Normalizovaná kategorie |
+| `tx_lang`, `tx_title`, `tx_summary`, `tx_content` | Překlady (plněno PC) |
+| `tx_status` | Stav překladu |
+| `processed_at` | Datum zpracování |
+| `bert_label`, `bert_score` | BERT klasifikace |
+
+---
+
+## ⚙️ Systemd služby
+
+| Služba | Soubor | Port | Co dělá |
+|---|---|---|---|
+| `rsshunter.service` | `hunter.py` | — | Stahuje RSS každých 30 min |
+| `rsshunter-exporter.service` | `exporter.py` | 8092 | HTTP server pro PC |
+| `rsshunter-viewer.service` | `viewer.py` | 8093 | HTML UI pro monitoring |
+
+### Ovládání
+
+```bash
+# Start
+sudo systemctl start rsshunter rsshunter-exporter rsshunter-viewer
+
+# Stop
+sudo systemctl stop rsshunter rsshunter-exporter rsshunter-viewer
+
+# Restart
+sudo systemctl restart rsshunter
+
+# Status
+sudo systemctl status rsshunter rsshunter-exporter rsshunter-viewer
+
+# Logy
+journalctl -u rsshunter -f
+journalctl -u rsshunter-exporter -f
+journalctl -u rsshunter-viewer -f
+```
+
+---
+
+## 🔗 Jak to spolupracuje s FeedHunterem (FH)
+
+### Tok dat
+
+```
+1. Zero (hunter.py) → stáhne RSS → SQLite (articles, pending)
+2. PC (rss_pull.py) → GET /export → dostane pending články
+3. Zero (exporter.py) → označí jako exported, vrátí batch_id
+4. PC → uloží do PostgreSQL (posts, status=0, origin='rss')
+5. PC → AI zpracování (BERT + Ollama) → status=1
+6. PC → POST /ack {"batch_id": "..."} → Zero přesune do archivu
+7. Zero (db.py) → přesune exported → processed_articles
+```
+
+### Bezpečnost
+
+- **ACK mechanismus:** PC potvrdí, že data bezpečně uložil. Teprve pak Zero smaže články z fronty.
+- **Re-export:** Pokud PC selže, může si vyžádat znovu přes `GET /batch/{id}` (články zůstávají v articles, dokud nepřijde ACK).
+- **Stuck export:** Pokud PC nepošle ACK do 7 dní, články se automaticky smažou (prune_old).
+
+### Když Zero neběží
+
+- PC se pokusí připojit, dostane timeout.
+- V manuálním režimu: uživatel klikne "Pull z Zero" a uvidí chybu.
+- V automatickém režimu: scheduler to zkusí za 5 minut znovu.
+
+### Když PC neběží
+
+- Zero normálně stahuje dál (hunter.py běží nonstop).
+- Články se hromadí v articles (status='pending').
+- Po zapnutí PC se všechny najednou exportují.
+- Díky retenci (7 dní pro exported) se staré články mažou.
+
+---
+
+## 🎯 Klíčové vlastnosti
+
+### 1. **Energetická nenáročnost**
+- Běží na Raspberry Pi Zero 2 W (512 MB RAM)
+- Žádná AI, žádné složité operace
+- Jen HTTP request + SQLite INSERT
+
+### 2. **Robustnost**
+- WAL mode (SQLite) — bezpečné zápisy i při výpadku napájení
+- Retence — automatické mazání starých dat
+- Stuck export — 7 dní a smaže se
+
+### 3. **Filtrace balastu**
+- Blacklist (sport, celebrity, horoskopy) — napříč 15 jazyky
+- Whitelist (per feed) — povolí jen vybrané kategorie
+- SZN sekce — speciální parser pro Novinky/Seznam
+
+### 4. **Monitoring**
+- HTML UI (viewer.py) — tmavý design, filtry, proklikatelné kategorie
+- JSON API (exporter.py) — /stats pro statistiky
+
+### 5. **Spolupráce s PC**
+- ACK mechanisms — bezpečný přenos
+- Re-export — možnost znovu stáhnout dávku
+- Batch — dávkové zpracování (max 2000 článků)
+
+---
+
+## 📊 Parametry Raspberry Pi Zero 2 W zkratka v textuu zero nebo Z
+
+- **CPU:** BCM2710A1 (4× ARM Cortex-A53, 1 GHz)
+- **RAM:** 512 MB LPDDR2
+- **Wi-Fi:** 2,4 GHz (802.11 b/g/n)
+- **Bluetooth:** 4.2
+- **Storage:** microSD (32 GB)
+- **OS:** Raspberry Pi OS Lite (Bookworm)
+- **Python:** 3.13
+- **IP:** 192.168.1.58 (statická)
+- **Příkon:** ~1 W (non-stop)
+
+---
+
+## 🎯 Souhrn
+
+**rssHunter je:**
+- **Sběrač** RSS článků (24/7)
+- **Filtruje** balast (blacklist + whitelist)
+- **Ukládá** do SQLite (WAL mode)
+- **Vystavuje** data pro PC (HTTP :8092)
+- **Zobrazuje** přehled (HTML :8093)
+
+**Běží:**
+- **Raspberry Pi Zero 2 W** — 24/7 jako 3 systemd služby
+
+**Soubory:**
+- **Backend:** `hunter.py`, `exporter.py`, `viewer.py`, `db.py`
+- **Konfigurace:** `feeds.py`, `blocked.py`
+- **Databáze:** `rss.db` (SQLite)
+
+**Databáze:**
+- **articles** — fronta (pending + exported)
+- **processed_articles** — archiv (už zpracované PC)
+
+**Spolupráce s FH:**
+- **Export:** GET /export → PC stáhne data
+- **ACK:** POST /ack → Zero přesune do archivu
+- **Re-export:** GET /batch/{id} → znovu stáhne dávku
+
+---
+
+## 📝 Zkratky pro komunikaci
+
+| Zkratka | Význam | Formát odpovědi |
+|---|---|---|
+| **KO** | Krátká odpověď | Bez kódu. Stručně co a jak. |
+| **TO** | Teoreticky | Může obsahovat části kódu, ale ne celé. |
+| **FC** | Full Code | Celý kód souboru se vším všudy (včetně komentářů). |
+| **FM** | Full Metod | Celý kód metody/funkce s popisy (jen ta konkrétní funkce). |
+| **SC** | Snippet Code | Jen ta část kódu, kterou jsem poslal (oprava/úprava). |
+| **SWL** | summary wish list | Shrň mi předchozí komunikaci a vypič co jsme si slíbili nebo co je ještě potřeba dořešit
+
+---
+
+*(Tento dokument si můžete zkopírovat a vložit do nového chatu jako úvodní kontext. Nový chat tak bude okamžitě vědět, jak rssHunter funguje, co má za sebou a jak komunikuje s FeedHunterem.)*

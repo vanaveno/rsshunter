@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+python-jose[cryptography]
+python-multipart
+itsdangerous
+asyncpg
+bcrypt
+beautifulsoup4
+lxml
+feedparser
+requests
+httpx
+trafilatura
+dateparser
+langdetect

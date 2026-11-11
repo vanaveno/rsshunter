@@ -1,0 +1,18 @@
+services:
+  rsshunter:
+    build: .
+    container_name: rsshunter-fastapi
+    ports:
+      - "8090:8090"
+    environment:
+      - DATABASE_URL=postgresql://rsshunter:rsshunter_pass@postgres:5432/rsshunter
+      - JWT_SECRET=${JWT_SECRET}
+      - SKIP_LANGS=${SKIP_LANGS}
+      - AI_TIMEOUT_MINUTES=${AI_TIMEOUT_MINUTES}
+    networks:
+      - rsshunter_net
+    restart: unless-stopped
+
+networks:
+  rsshunter_net:
+    external: true
