@@ -188,5 +188,18 @@ async def save_ai_result(post_id: str, payload: AIResultPayload, request: Reques
     return {"message": "Výsledek uložen"}
 
 
+@router.get("/api/causes/{cause_id}/posts")
+async def get_cause_posts(cause_id: int, request: Request, current_user=Depends(get_current_user)):
+    """Vrátí články přiřazené ke kauze."""
+    db = request.state.db
+    rows = await db.fetch("""
+        SELECT p.* FROM posts p
+        JOIN cause_posts cp ON p.id = cp.post_id
+        WHERE cp.cause_id = $1
+        ORDER BY p.fetched_at DESC
+        LIMIT 100
+    """, cause_id)
+    return [dict(r) for r in rows]
+
 def get_router():
     return router

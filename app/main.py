@@ -47,6 +47,17 @@ app.add_middleware(
 )
 
 
+# ═══════════════════════════════════════════════════════════
+# STATICKÉ SOUBORY – MUSÍ BÝT PŘED CATCH-ALL!
+# ═══════════════════════════════════════════════════════════
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+STATIC_DIR_REAL = os.path.realpath(STATIC_DIR)
+
+# Statické soubory (CSS, JS, obrázky) – mount PŘED catch-all
+if os.path.exists(os.path.join(STATIC_DIR, "assets")):
+    app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
+
+
 # Middleware pro DB připojení – jen pro /api/ cesty
 @app.middleware("http")
 async def db_middleware(request: Request, call_next):
@@ -74,15 +85,8 @@ async def health():
 
 
 # ═══════════════════════════════════════════════════════════
-# SERVER PRO VUE FRONTEND
+# CATCH-ALL PRO VUE (až na konci!)
 # ═══════════════════════════════════════════════════════════
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-STATIC_DIR_REAL = os.path.realpath(STATIC_DIR)
-
-# Statické soubory (CSS, JS, obrázky)
-if os.path.exists(os.path.join(STATIC_DIR, "assets")):
-    app.mount("/assets", StaticFiles(directory=os.path.join(STATIC_DIR, "assets")), name="assets")
-
 
 @app.get("/{full_path:path}")
 async def serve_vue(full_path: str):

@@ -13,3 +13,5 @@ httpx
 trafilatura
 dateparser
 langdetect
+curl_cffi
+aiohttp

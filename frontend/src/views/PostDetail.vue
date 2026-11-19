@@ -31,6 +31,43 @@
         </div>
       </div>
 
+      <!-- AI SUMMARY (Ollama) -->
+      <div v-if="post.ai_summary" class="bg-gray-800 rounded-lg p-4 sm:p-6 border-l-4 border-cyan-500">
+        <h2 class="text-lg font-bold text-cyan-400 mb-2">🤖 AI shrnutí</h2>
+        <p class="text-gray-300 whitespace-pre-wrap">{{ post.ai_summary }}</p>
+      </div>
+
+      <!-- KLÍČOVÁ SLOVA (KeyBERT) -->
+      <div v-if="parsedKeywords.length > 0" class="bg-gray-800 rounded-lg p-4 sm:p-6">
+        <h2 class="text-lg font-bold text-cyan-400 mb-2">🔑 Klíčová slova</h2>
+        <div class="flex flex-wrap gap-2">
+          <span v-for="kw in parsedKeywords" :key="kw.word" 
+                class="bg-cyan-900 text-cyan-300 px-3 py-1 rounded text-sm border border-cyan-700">
+            {{ kw.word }} <span class="text-cyan-500 text-xs">{{ Math.round(kw.score * 100) }}%</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- ENTITY (NER) -->
+      <div v-if="parsedEntities.length > 0" class="bg-gray-800 rounded-lg p-4 sm:p-6">
+        <h2 class="text-lg font-bold text-cyan-400 mb-2">👤 Entity (osoby, organizace)</h2>
+        <div class="flex flex-wrap gap-2">
+          <span v-for="(ent, i) in parsedEntities" :key="i"
+                class="bg-purple-900 text-purple-300 px-3 py-1 rounded text-sm border border-purple-700">
+            {{ ent.text }} <span class="text-purple-500 text-xs">{{ ent.type }}</span>
+          </span>
+        </div>
+      </div>
+
+      <!-- BERT KLASIFIKACE -->
+      <div v-if="post.bert_label" class="bg-gray-800 rounded-lg p-4 sm:p-6">
+        <h2 class="text-lg font-bold text-cyan-400 mb-2">🏷️ Klasifikace</h2>
+        <p class="text-gray-300 flex items-center gap-4">
+          <span class="bg-blue-900 text-blue-300 px-3 py-1 rounded border border-blue-700">{{ post.bert_label }}</span>
+          <span class="text-gray-500 text-sm">skóre: {{ (post.bert_score * 100).toFixed(1) }}%</span>
+        </p>
+      </div>
+
       <!-- PŘELOŽENÉ SUMMARY -->
       <div v-if="post.tx_summary" class="bg-gray-800 rounded-lg p-4 sm:p-6">
         <h2 class="text-lg font-bold text-cyan-400 mb-2">🇨🇿 Přeložené summary</h2>
@@ -91,7 +128,8 @@ const post = ref({})
 const loading = ref(true)
 const error = ref('')
 
-const HEAVY_FIELDS = ['content', 'tx_content', 'summary', 'tx_summary']
+// Pole, která nechceme zobrazovat v meta datech (jsou zobrazena výše nebo jsou moc dlouhá)
+const HEAVY_FIELDS = ['content', 'tx_content', 'summary', 'tx_summary', 'ai_summary', 'keywords', 'bert_entities']
 
 const metadata = computed(() => {
   const m = {}
@@ -99,6 +137,29 @@ const metadata = computed(() => {
     if (!HEAVY_FIELDS.includes(k)) m[k] = v
   }
   return m
+})
+
+// Parsování JSON stringů z DB
+const parsedKeywords = computed(() => {
+  if (!post.value.keywords) return []
+  try {
+    const parsed = JSON.parse(post.value.keywords)
+    return Array.isArray(parsed) ? parsed : []
+  } catch (e) {
+    console.error("Chyba parsování keywords:", e)
+    return []
+  }
+})
+
+const parsedEntities = computed(() => {
+  if (!post.value.bert_entities) return []
+  try {
+    const parsed = JSON.parse(post.value.bert_entities)
+    return Array.isArray(parsed) ? parsed : []
+  } catch (e) {
+    console.error("Chyba parsování entit:", e)
+    return []
+  }
 })
 
 const formatDate = (iso) => {

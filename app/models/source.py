@@ -50,7 +50,7 @@ class SourceCreate(BaseModel):
     allow: Optional[str] = None
     ai_strategy: Optional[str] = None
     ai_instruction: Optional[str] = None
-    brand_color: Optional[str] = "#06b6d4"  # <--- PŘIDÁNO
+    brand_color: Optional[str] = "#06b6d4"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -59,11 +59,12 @@ class SourceCreate(BaseModel):
 
 @router.get("/api/sources/stats")
 async def get_sources_stats(request: Request, current_user = Depends(get_current_user)):
-    """Vrátí statistiky: celkový počet článků a počet pro každý zdroj (celkem + za 24h)."""
+    """Vrátí statistiky: celkový počet článků a počet pro každý AKTIVNÍ zdroj (celkem + za 24h)."""
     db = request.state.db
     
     total_posts = await db.fetchval("SELECT COUNT(*) FROM posts")
     
+    # Pouze aktivní zdroje pro graf a statistiky
     rows = await db.fetch("""
         SELECT 
             s.id, 
@@ -73,6 +74,7 @@ async def get_sources_stats(request: Request, current_user = Depends(get_current
             COUNT(p.id) FILTER (WHERE p.fetched_at > NOW() - INTERVAL '24 hours') AS post_count_24h
         FROM sources s
         LEFT JOIN posts p ON s.name = p.source
+        WHERE s.is_active = TRUE
         GROUP BY s.id, s.name, s.brand_color
     """)
     
@@ -105,7 +107,7 @@ async def get_sources_stats(request: Request, current_user = Depends(get_current
 
 @router.get("/api/sources")
 async def get_sources(request: Request, current_user = Depends(get_current_user)):
-    """Vrátí seznam všech zdrojů."""
+    """Vrátí seznam všech zdrojů (pro administraci)."""
     db = request.state.db
     rows = await db.fetch("SELECT * FROM sources ORDER BY name")
     return [dict(r) for r in rows]
@@ -113,7 +115,6 @@ async def get_sources(request: Request, current_user = Depends(get_current_user)
 
 @router.get("/api/sources/{source_id}")
 async def get_source(source_id: int, request: Request, current_user = Depends(get_current_user)):
-    """Vrátí detail jednoho zdroje."""
     db = request.state.db
     row = await db.fetchrow("SELECT * FROM sources WHERE id = $1", source_id)
     if not row:
@@ -123,9 +124,7 @@ async def get_source(source_id: int, request: Request, current_user = Depends(ge
 
 @router.post("/api/sources")
 async def create_source(payload: SourceCreate, request: Request, current_user = Depends(get_current_user)):
-    """Vytvoří nový zdroj."""
     db = request.state.db
-    
     user_id = int(current_user["id"])
     
     row = await db.fetchrow("""
@@ -152,13 +151,11 @@ async def create_source(payload: SourceCreate, request: Request, current_user = 
         payload.template, payload.allow, payload.ai_strategy, payload.ai_instruction,
         payload.brand_color
     )
-    
     return {"message": "Zdroj vytvořen", "id": row["id"]}
 
 
 @router.put("/api/sources/{source_id}")
 async def update_source(source_id: int, payload: SourceCreate, request: Request, current_user = Depends(get_current_user)):
-    """Aktualizuje existující zdroj."""
     db = request.state.db
     
     result = await db.execute("""
@@ -186,13 +183,11 @@ async def update_source(source_id: int, payload: SourceCreate, request: Request,
     
     if result == "UPDATE 0":
         raise HTTPException(status_code=404, detail="Zdroj nenalezen")
-        
     return {"message": "Zdroj aktualizován"}
 
 
 @router.delete("/api/sources/{source_id}")
 async def delete_source(source_id: int, request: Request, current_user = Depends(get_current_user)):
-    """Smaže zdroj."""
     db = request.state.db
     result = await db.execute("DELETE FROM sources WHERE id = $1", source_id)
     if result == "DELETE 0":

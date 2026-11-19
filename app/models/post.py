@@ -2,14 +2,20 @@
 post.py — API pro správu článků (fronty) v administraci.
 """
 
+import os
+import asyncio
+import aiohttp
+import json
+import random
 from typing import Optional
+
+import httpx
+import trafilatura
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app.models.user import get_current_user
-
-import httpx
-import trafilatura
 
 router = APIRouter()
 
@@ -20,6 +26,9 @@ router = APIRouter()
 
 class PostUpdateStatus(BaseModel):
     status: int
+
+class PostLikePayload(BaseModel):
+    like_status: int
 
 
 # ═══════════════════════════════════════════════════════════
@@ -36,17 +45,19 @@ async def get_posts(
     lang: Optional[str] = None,
     category: Optional[str] = None,
     q: Optional[str] = None,
+    sort_by: Optional[str] = "desc",
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
     current_user=Depends(get_current_user),
 ):
-    """
-    Seznam článků s filtrováním a fulltextovým vyhledáváním.
-    Neobsahuje skrytí českých článků – zobrazují se všechny.
-    """
     db = request.state.db
 
     conditions = []
     params = []
     idx = 1
+
+    # 1) Základní filtr: Jen články z AKTIVNÍCH zdrojů
+    conditions.append("source IN (SELECT name FROM sources WHERE is_active = TRUE)")
 
     if status is not None:
         conditions.append(f"status = ${idx}")
@@ -68,7 +79,15 @@ async def get_posts(
         params.append(f"%{category}%")
         idx += 1
 
-    # Hledání – BEZ parametrů, přímo v SQL (escapováno)
+    if date_from:
+        conditions.append(f"fetched_at >= ${idx}")
+        params.append(f"{date_from} 00:00:00")
+        idx += 1
+    if date_to:
+        conditions.append(f"fetched_at <= ${idx}")
+        params.append(f"{date_to} 23:59:59")
+        idx += 1
+
     if q:
         safe_q = q.replace("'", "''")
         search_sql = f"""
@@ -86,17 +105,21 @@ async def get_posts(
 
     where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
 
-    query = (
-        f"SELECT * FROM posts{where} "
-        f"ORDER BY fetched_at DESC "
-        f"LIMIT ${idx} OFFSET ${idx + 1}"
-    )
-    rows = await db.fetch(query, *params, limit, offset)
-
     total = await db.fetchval(f"SELECT COUNT(*) FROM posts{where}", *params)
 
+    order = "DESC" if sort_by == "desc" else "ASC"
+    query = f"""
+        SELECT * FROM posts{where}
+        ORDER BY fetched_at {order}
+        LIMIT ${idx} OFFSET ${idx + 1}
+    """
+    rows = await db.fetch(query, *params, limit, offset)
+
+    items = [dict(r) for r in rows]
+    random.shuffle(items) # Promícháme, aby se zdroje střídaly
+
     return {
-        "items": [dict(r) for r in rows],
+        "items": items,
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -109,12 +132,13 @@ async def get_posts(
 
 @router.get("/api/posts/langs")
 async def get_post_langs(request: Request, current_user=Depends(get_current_user)):
-    """Vrátí unikátní jazyky z tabulky posts (pro filtr)."""
+    """Vrátí unikátní jazyky z tabulky posts, ale pouze z aktivních zdrojů."""
     db = request.state.db
     rows = await db.fetch("""
         SELECT lang, COUNT(*) as count
         FROM posts
         WHERE lang IS NOT NULL AND lang != ''
+          AND source IN (SELECT name FROM sources WHERE is_active = TRUE)
         GROUP BY lang
         ORDER BY lang
     """)
@@ -123,27 +147,17 @@ async def get_post_langs(request: Request, current_user=Depends(get_current_user
 
 @router.get("/api/stats/progress")
 async def get_progress_stats(request: Request, current_user=Depends(get_current_user)):
-    """Vrátí přehled o průběhu překladu podle tx_title."""
     db = request.state.db
-
     total = await db.fetchval("SELECT COUNT(*) FROM posts")
-
-    czech = await db.fetchval("""
-        SELECT COUNT(*) FROM posts 
-        WHERE LOWER(lang) IN ('cs', 'cz')
-    """)
-
+    czech = await db.fetchval("SELECT COUNT(*) FROM posts WHERE LOWER(lang) IN ('cs', 'cz')")
     foreign_total = total - czech
 
     translated = await db.fetchval("""
         SELECT COUNT(*) FROM posts 
         WHERE LOWER(lang) NOT IN ('cs', 'cz')
-          AND tx_title IS NOT NULL
-          AND tx_title != ''
-          AND tx_title != '[vyhozeno]'
-          AND tx_title != '[cz]'
+          AND tx_title IS NOT NULL AND tx_title != ''
+          AND tx_title != '[vyhozeno]' AND tx_title != '[cz]'
     """)
-
     remaining = await db.fetchval("""
         SELECT COUNT(*) FROM posts 
         WHERE LOWER(lang) NOT IN ('cs', 'cz')
@@ -151,75 +165,58 @@ async def get_progress_stats(request: Request, current_user=Depends(get_current_
     """)
 
     percent_done = round((translated / foreign_total * 100), 1) if foreign_total > 0 else 100.0
-
     estimated_seconds = remaining * 1.2
     estimated_minutes = int(estimated_seconds / 60)
     estimated_hours = round(estimated_minutes / 60, 1)
 
     return {
-        "total": total,
-        "czech": czech,
-        "foreign_total": foreign_total,
-        "translated": translated,
-        "remaining": remaining,
-        "percent_done": percent_done,
-        "estimated_minutes": estimated_minutes,
-        "estimated_hours": estimated_hours,
+        "total": total, "czech": czech, "foreign_total": foreign_total,
+        "translated": translated, "remaining": remaining, "percent_done": percent_done,
+        "estimated_minutes": estimated_minutes, "estimated_hours": estimated_hours,
     }
 
 
 @router.get("/api/stats/html-progress")
 async def get_html_progress_stats(request: Request, current_user=Depends(get_current_user)):
-    """Vrátí přehled o tom, kolik článků má a nemá stažený HTML content."""
     db = request.state.db
-
     total = await db.fetchval("SELECT COUNT(*) FROM posts")
-
     with_html = await db.fetchval("""
         SELECT COUNT(*) FROM posts 
-        WHERE content IS NOT NULL 
-          AND LENGTH(content) > 200 
-          AND content_source = 'html'
+        WHERE content IS NOT NULL AND LENGTH(content) > 200 AND content_source = 'html'
     """)
-
     with_rss = await db.fetchval("""
         SELECT COUNT(*) FROM posts 
         WHERE (content IS NOT NULL AND LENGTH(content) <= 200)
-           OR content_source = 'rss'
-           OR content_source IS NULL
+           OR content_source = 'rss' OR content_source IS NULL
     """)
-
     missing = total - with_html - with_rss
     percent_done = round((with_html / total * 100), 1) if total > 0 else 100.0
 
     return {
-        "total": total,
-        "with_html": with_html,
-        "with_rss": with_rss,
-        "missing": missing,
-        "percent_done": percent_done,
+        "total": total, "with_html": with_html, "with_rss": with_rss,
+        "missing": missing, "percent_done": percent_done,
     }
 
 
 @router.get("/api/posts/missing-content")
 async def get_missing_content(request: Request, limit: int = 5):
-    """Vrátí články, které nemají plný HTML content (bez ohledu na délku RSS)."""
+    """Vrátí články, které nemají plný HTML content, ale POUZE z aktivních zdrojů."""
     db = request.state.db
     rows = await db.fetch(
         """
-        SELECT p.id, p.link, p.title 
+        SELECT p.id, p.link, p.title, p.source
         FROM posts p
         JOIN sources s ON p.source = s.name
         WHERE (p.content_source IS NULL OR p.content_source != 'html')
           AND p.link IS NOT NULL
           AND p.link != ''
           AND s.is_active = TRUE
+          AND p.source NOT IN (SELECT name FROM sources WHERE is_active = FALSE)
         LIMIT $1
         """,
         limit,
     )
     return {"items": [dict(r) for r in rows]}
-
 
 # ═══════════════════════════════════════════════════════════
 # DETAIL ČLÁNKU A AKCE
@@ -233,10 +230,43 @@ async def get_post(post_id: str, request: Request, current_user=Depends(get_curr
         raise HTTPException(status_code=404, detail="Článek nenalezen")
     return dict(row)
 
+@router.put("/api/posts/{post_id}/like")
+async def like_post(post_id: str, payload: PostLikePayload, request: Request, current_user=Depends(get_current_user)):
+    db = request.state.db
+    
+    # 1. Uložení stavu (původní logika)
+    if payload.like_status == 1:
+        priority = 1
+        result = await db.execute(
+            "UPDATE posts SET like_status = $1, priority = $2, disliked_at = NULL WHERE id = $3",
+            payload.like_status, priority, post_id
+        )
+    elif payload.like_status == -1:
+        priority = 0
+        result = await db.execute(
+            "UPDATE posts SET like_status = $1, priority = $2, disliked_at = NOW() WHERE id = $3",
+            payload.like_status, priority, post_id
+        )
+        
+        # 🚨 NOVÉ: Spustíme učení na pozadí (aby to neblokovalo odpověď)
+        post = await db.fetchrow("SELECT source, title, summary, ai_summary FROM posts WHERE id = $1", post_id)
+        if post:
+            asyncio.create_task(learn_from_dislike(dict(post), db))
+            
+    else:
+        priority = 2
+        result = await db.execute(
+            "UPDATE posts SET like_status = $1, priority = $2, disliked_at = NULL WHERE id = $3",
+            payload.like_status, priority, post_id
+        )
+        
+    if result == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="Článek nenalezen")
+        
+    return {"message": "Hodnocení uloženo", "like_status": payload.like_status, "priority": priority}
 
 @router.put("/api/posts/{post_id}/content")
 async def save_content(post_id: str, payload: dict, request: Request):
-    """Uloží content, meta a obrázek z PC."""
     db = request.state.db
     await db.execute(
         """
@@ -248,26 +278,17 @@ async def save_content(post_id: str, payload: dict, request: Request):
             image_url = COALESCE($4, image_url)
         WHERE id = $5
         """,
-        payload.get("content"),
-        payload.get("meta_description"),
-        payload.get("meta_keywords"),
-        payload.get("image_url"),
-        post_id,
+        payload.get("content"), payload.get("meta_description"),
+        payload.get("meta_keywords"), payload.get("image_url"), post_id,
     )
     return {"message": "Content uložen"}
 
-
 @router.put("/api/posts/{post_id}/enqueue")
 async def enqueue_post(post_id: str, request: Request, current_user=Depends(get_current_user)):
-    """Zařadí článek do fronty – vymaže tx_title, tx_summary a ai_started_at."""
     db = request.state.db
     result = await db.execute(
         """
-        UPDATE posts
-        SET tx_title = NULL,
-            tx_summary = NULL,
-            tx_content = NULL,
-            ai_started_at = NULL
+        UPDATE posts SET tx_title = NULL, tx_summary = NULL, tx_content = NULL, ai_started_at = NULL
         WHERE id = $1
         """,
         post_id,
@@ -276,17 +297,12 @@ async def enqueue_post(post_id: str, request: Request, current_user=Depends(get_
         raise HTTPException(status_code=404, detail="Článek nenalezen")
     return {"message": "Článek zařazen do fronty"}
 
-
 @router.put("/api/posts/{post_id}/dequeue")
 async def dequeue_post(post_id: str, request: Request, current_user=Depends(get_current_user)):
-    """Vyhodí článek z fronty – nastaví tx_title na '[vyhozeno]'."""
     db = request.state.db
     result = await db.execute(
         """
-        UPDATE posts
-        SET tx_title = '[vyhozeno]',
-            tx_summary = '[vyhozeno]',
-            ai_started_at = NULL
+        UPDATE posts SET tx_title = '[vyhozeno]', tx_summary = '[vyhozeno]', ai_started_at = NULL
         WHERE id = $1
         """,
         post_id,
@@ -294,23 +310,6 @@ async def dequeue_post(post_id: str, request: Request, current_user=Depends(get_
     if result == "UPDATE 0":
         raise HTTPException(status_code=404, detail="Článek nenalezen")
     return {"message": "Článek vyhozen z fronty"}
-
-
-@router.put("/api/posts/{post_id}/status")
-async def update_post_status(
-    post_id: str,
-    payload: PostUpdateStatus,
-    request: Request,
-    current_user=Depends(get_current_user),
-):
-    db = request.state.db
-    result = await db.execute(
-        "UPDATE posts SET status = $1 WHERE id = $2", payload.status, post_id
-    )
-    if result == "UPDATE 0":
-        raise HTTPException(status_code=404, detail="Článek nenalezen")
-    return {"message": "Status aktualizován", "status": payload.status}
-
 
 @router.delete("/api/posts/{post_id}")
 async def delete_post(post_id: str, request: Request, current_user=Depends(get_current_user)):
@@ -320,69 +319,79 @@ async def delete_post(post_id: str, request: Request, current_user=Depends(get_c
         raise HTTPException(status_code=404, detail="Článek nenalezen")
     return {"message": "Článek smazán"}
 
-
 @router.post("/api/posts/{post_id}/fetch-content")
 async def fetch_full_content(post_id: str, request: Request, current_user=Depends(get_current_user)):
-    """Stáhne plný obsah článku z URL a uloží ho do DB (včetně metadat)."""
     db = request.state.db
-
     row = await db.fetchrow("SELECT link FROM posts WHERE id = $1", post_id)
     if not row:
         raise HTTPException(status_code=404, detail="Článek nenalezen")
-
     url = row["link"]
-
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=30) as client:
             resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             if resp.status_code != 200:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Nepodařilo se stáhnout stránku (HTTP {resp.status_code})",
-                )
-
-        extracted = trafilatura.extract(
-            resp.text,
-            with_metadata=False,
-            include_comments=False,
-            include_tables=True,
-        )
+                raise HTTPException(status_code=400, detail=f"Nepodařilo se stáhnout stránku (HTTP {resp.status_code})")
+        extracted = trafilatura.extract(resp.text, with_metadata=False, include_comments=False, include_tables=True)
         if not extracted:
             raise HTTPException(status_code=400, detail="Nepodařilo se extrahovat obsah")
-
         metadata = trafilatura.extract_metadata(resp.text)
         meta_description = metadata.description if metadata else None
-
         await db.execute(
             """
-            UPDATE posts
-            SET content = $1,
-                content_source = 'html',
-                meta_description = COALESCE($2, meta_description),
-                fetched_at = NOW()
+            UPDATE posts SET content = $1, content_source = 'html', meta_description = COALESCE($2, meta_description), fetched_at = NOW()
             WHERE id = $3
             """,
-            extracted,
-            meta_description,
-            post_id,
+            extracted, meta_description, post_id,
         )
-
         return {"message": "Obsah stažen a uložen", "length": len(extracted)}
-
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chyba: {str(e)}")
 
 
-@router.put("/api/posts/{post_id}/reset-status")
-async def reset_post_status(post_id: str, request: Request, current_user=Depends(get_current_user)):
-    """Vrátí článek do stavu 0 (nový) pro opětovné zpracování."""
-    db = request.state.db
-    result = await db.execute("UPDATE posts SET status = 0 WHERE id = $1", post_id)
-    if result == "UPDATE 0":
-        raise HTTPException(status_code=404, detail="Článek nenalezen")
-    return {"message": "Status vrácen na 0"}
+# ═══════════════════════════════════════════════════════════
+# UČENÍ Z DISLIKEŮ
+# ═══════════════════════════════════════════════════════════
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://192.168.1.56:11435")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
+
+async def learn_from_dislike(post: dict, db):
+    """Pošle článek Ollamě, aby zjistila, co uživatele nezajímá, a uloží to jako pravidlo."""
+    title = post.get("title") or ""
+    summary = post.get("ai_summary") or post.get("summary") or ""
+    source = post.get("source") or ""
+
+    prompt = f"""Uživatel nechce články jako je tento:
+Zdroj: {source}
+Titulek: {title}
+Shrnutí: {summary}
+
+Vymysli JEDNO krátké klíčové slovo nebo frázi (max 3 slova), která tento typ článku vystihuje. 
+Vrať POUZE to slovo/frázi, nic jiného. Např.: "sport", "reklama na léky", "horoskopy".
+"""
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(f"{OLLAMA_URL}/api/generate", json={
+                "model": OLLAMA_MODEL,
+                "prompt": prompt,
+                "stream": False,
+                "options": {"temperature": 0.3}
+            }, timeout=aiohttp.ClientTimeout(total=60)) as r:
+                if r.status == 200:
+                    data = await r.json()
+                    rule_pattern = data.get("response", "").strip().strip('"').lower()
+                    
+                    if rule_pattern and len(rule_pattern) < 50:
+                        # Uložíme pravidlo do DB
+                        await db.execute("""
+                            INSERT INTO ai_rules (source_name, pattern, reason) 
+                            VALUES ($1, $2, $3)
+                        """, source, rule_pattern, f"Odvozeno z článku: {title[:50]}")
+                        print(f"[UČENÍ] Uloženo pravidlo: '{rule_pattern}' pro zdroj {source}")
+    except Exception as e:
+        print(f"[UČENÍ CHYBA] {e}")
 
 
 def get_router():
