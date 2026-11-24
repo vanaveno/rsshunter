@@ -88,11 +88,13 @@ async def get_posts(
         params.append(f"{date_to} 23:59:59")
         idx += 1
 
+    # Hledání – nyní včetně ID
     if q:
         safe_q = q.replace("'", "''")
         search_sql = f"""
             (
-                COALESCE(title, '') ILIKE '%{safe_q}%'
+                id::text ILIKE '%{safe_q}%'
+                OR COALESCE(title, '') ILIKE '%{safe_q}%'
                 OR COALESCE(summary, '') ILIKE '%{safe_q}%'
                 OR COALESCE(tx_title, '') ILIKE '%{safe_q}%'
                 OR COALESCE(tx_summary, '') ILIKE '%{safe_q}%'
@@ -124,7 +126,6 @@ async def get_posts(
         "limit": limit,
         "offset": offset,
     }
-
 
 # ═══════════════════════════════════════════════════════════
 # POZOR: Specifické endpointy MUSÍ BÝT PŘED /{post_id}

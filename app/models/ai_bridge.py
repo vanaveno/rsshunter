@@ -7,6 +7,7 @@ import os
 from typing import Optional
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
+import html
 
 router = APIRouter()
 
@@ -117,10 +118,20 @@ async def get_pending_for_ai(request: Request, limit: int = 1):
     return {"items": [dict(r) for r in rows]}
 
 
+
+
 @router.put("/api/ai/{post_id}/translate")
 async def save_translation(post_id: str, payload: TranslationPayload, request: Request):
-    """Uloží přeložený titulek, summary, content a případně i stažený HTML content."""
     db = request.state.db
+    
+    # Ošetření HTML entit
+    tx_title = html.unescape(payload.tx_title) if payload.tx_title else None
+    tx_summary = html.unescape(payload.tx_summary) if payload.tx_summary else None
+    tx_content = html.unescape(payload.tx_content) if payload.tx_content else None
+    content = html.unescape(payload.content) if payload.content else None
+    meta_description = html.unescape(payload.meta_description) if payload.meta_description else None
+    meta_keywords = html.unescape(payload.meta_keywords) if payload.meta_keywords else None
+
     await db.execute(
         """
         UPDATE posts SET
@@ -135,18 +146,17 @@ async def save_translation(post_id: str, payload: TranslationPayload, request: R
             ai_started_at = NULL
         WHERE id = $9
         """,
-        payload.tx_title,
-        payload.tx_summary,
-        payload.tx_content,
-        payload.content,
-        payload.meta_description,
-        payload.meta_keywords,
+        tx_title,
+        tx_summary,
+        tx_content,
+        content,
+        meta_description,
+        meta_keywords,
         payload.image_url,
         payload.content_source,
         post_id,
     )
     return {"message": "Překlad a content uložen"}
-
 
 @router.put("/api/ai/{post_id}/error")
 async def mark_translation_error(post_id: str, request: Request):
@@ -187,19 +197,6 @@ async def save_ai_result(post_id: str, payload: AIResultPayload, request: Reques
     )
     return {"message": "Výsledek uložen"}
 
-
-@router.get("/api/causes/{cause_id}/posts")
-async def get_cause_posts(cause_id: int, request: Request, current_user=Depends(get_current_user)):
-    """Vrátí články přiřazené ke kauze."""
-    db = request.state.db
-    rows = await db.fetch("""
-        SELECT p.* FROM posts p
-        JOIN cause_posts cp ON p.id = cp.post_id
-        WHERE cp.cause_id = $1
-        ORDER BY p.fetched_at DESC
-        LIMIT 100
-    """, cause_id)
-    return [dict(r) for r in rows]
 
 def get_router():
     return router

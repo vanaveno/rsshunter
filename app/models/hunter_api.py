@@ -73,6 +73,23 @@ async def run_hunter_all(request: Request, current_user=Depends(get_current_user
         return {"message": "Spuštěn hunter.py (stahování nových článků)"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Chyba: {str(e)}")
+
+@router.post("/api/control/start-translation")
+async def start_translation(request: Request, current_user=Depends(get_current_user)):
+    """
+    Spustí překlad na PC (fh_client.py) přes SSH.
+    """
+    try:
+        # Příkaz se spustí na PC (odkomentuj a uprav podle sebe)
+        # POZOR: Toto spustí run_fh_loop.sh (nekonečná smyčka). 
+        # Pokud ho už máš spuštěný, spustí se další instance!
+        command = "ssh vana@192.168.1.56 'nohup /home/vana/run_fh_loop.sh > /home/vana/fh_loop.log 2>&1 &'"
+        
+        subprocess.Popen(command, shell=True, preexec_fn=os.setpgrp)
+        
+        return {"message": "Překlad na PC byl spuštěn (přes SSH)."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Chyba: {str(e)}")
     
 def get_router():
     return router

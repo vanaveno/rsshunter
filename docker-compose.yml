@@ -4,8 +4,6 @@ services:
     container_name: rsshunter-fastapi
     ports:
       - "8090:8090"
-    volumes:
-      - ./app/static:/code/app/static
     environment:
       - DATABASE_URL=postgresql://rsshunter:rsshunter_pass@postgres:5432/rsshunter
       - JWT_SECRET=${JWT_SECRET}

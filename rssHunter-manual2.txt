@@ -423,3 +423,15 @@ nohup ~/run_fh_loop.sh > ~/fh_loop.log 2>&1 &
 [1] 131458
 (venv_fh) vana@pc:~$ 
 
+
+cd /mnt/ssd_data/docker/rssHunter
+source venv/bin/activate
+export DATABASE_URL="postgresql://rsshunter:rsshunter_pass@localhost:5433/rsshunter"
+nohup python hunter.py > hunter.log 2>&1 &   
+
+ps aux | grep hunter.py
+
+cd /mnt/ssd_data/docker/rssHunter
+source venv/bin/activate
+export DATABASE_URL="postgresql://rsshunter:rsshunter_pass@localhost:5433/rsshunter"
+nohup python ai_worker.py > ai_worker.log 2>&1 &

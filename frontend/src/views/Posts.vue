@@ -59,7 +59,7 @@
               <td class="p-3">
                 <div class="flex items-center gap-2">
                   <i v-if="post.priority === 1" class="fas fa-star text-yellow-400"></i>
-                  <router-link :to="`/posts/${post.id}`" :class="{'text-red-500 font-bold': post.disliked_at && getDaysLeft(post.disliked_at) <= 7, 'text-cyan-400 hover:underline': !(post.disliked_at && getDaysLeft(post.disliked_at) <= 7)}">
+                  <router-link :to="`/posts/${post.id}`" :class="{'text-red-500 font-bold': post.disliked_at && getDaysLeft(post.disliked_at) <= 7, 'text-cyan-400 hover:underline': !(post.disliked_at && getDaysLeft(post.disliked_at) <= 7)}" @click="saveScrollPosition">
                     {{ post.tx_title || post.title }}
                   </router-link>
                 </div>
@@ -88,7 +88,7 @@
       <div class="md:hidden space-y-4 p-4">
         <div v-for="post in posts" :key="post.id" class="bg-gray-700 rounded-lg p-4 flex flex-col gap-2" :class="{'border border-yellow-500': post.priority === 1}">
           <div class="flex justify-between items-start">
-            <router-link :to="`/posts/${post.id}`" :class="{'text-red-500 font-bold': post.disliked_at && getDaysLeft(post.disliked_at) <= 7, 'text-cyan-400 hover:underline font-bold text-lg': !(post.disliked_at && getDaysLeft(post.disliked_at) <= 7)}">
+            <router-link :to="`/posts/${post.id}`" :class="{'text-red-500 font-bold': post.disliked_at && getDaysLeft(post.disliked_at) <= 7, 'text-cyan-400 hover:underline font-bold text-lg': !(post.disliked_at && getDaysLeft(post.disliked_at) <= 7)}" @click="saveScrollPosition">
               <i v-if="post.priority === 1" class="fas fa-star text-yellow-400 mr-1"></i>
               {{ post.tx_title || post.title }}
             </router-link>
@@ -128,7 +128,7 @@ import axios from 'axios'
 
 const router = useRouter()
 const posts = ref([])
-const sources = ref([]) // Zde budou jen aktivní zdroje pro filtr
+const sources = ref([])
 const langs = ref([])
 const total = ref(0)
 const loading = ref(false)
@@ -145,10 +145,115 @@ const sortBy = ref('desc')
 const dateFrom = ref('')
 const dateTo = ref('')
 
+// ═══════════════════════════════════════════════════════════
+// PAMATOVÁNÍ SI FILTRŮ A POZICE
+// ═══════════════════════════════════════════════════════════
+
+const saveFilters = () => {
+  localStorage.setItem('posts_filters', JSON.stringify({
+    source: filterSource.value,
+    lang: filterLang.value,
+    category: filterCategory.value,
+    q: searchQuery.value,
+    sort: sortBy.value,
+    dateFrom: dateFrom.value,
+    dateTo: dateTo.value
+  }))
+}
+
+const loadFilters = () => {
+  const saved = localStorage.getItem('posts_filters')
+  if (saved) {
+    try {
+      const f = JSON.parse(saved)
+      filterSource.value = f.source || ''
+      filterLang.value = f.lang || ''
+      filterCategory.value = f.category || ''
+      searchQuery.value = f.q || ''
+      sortBy.value = f.sort || 'desc'
+      dateFrom.value = f.dateFrom || ''
+      dateTo.value = f.dateTo || ''
+    } catch (e) {
+      console.error("Chyba načítání filtrů:", e)
+    }
+  }
+}
+
+// Uložíme ID prvního viditelného článku a počet načtených článků
+const saveScrollPosition = () => {
+  const links = document.querySelectorAll('a[href^="/posts/"]')
+  let firstVisibleId = null
+  
+  for (const link of links) {
+    const rect = link.getBoundingClientRect()
+    // Pokud je odkaz viditelný na obrazovce
+    if (rect.top >= 0 && rect.top <= window.innerHeight) {
+      const href = link.getAttribute('href')
+      if (href) {
+        firstVisibleId = href.split('/posts/')[1]
+        break
+      }
+    }
+  }
+  
+  if (firstVisibleId) {
+    localStorage.setItem('posts_scroll_id', firstVisibleId)
+  }
+  localStorage.setItem('posts_loaded_count', offset.value.toString())
+}
+
+// Po návratu načteme dostatek článků a posuneme se na uložené ID
+const restoreScrollPosition = async () => {
+  const savedId = localStorage.getItem('posts_scroll_id')
+  const savedCount = localStorage.getItem('posts_loaded_count')
+
+  if (savedId && savedCount) {
+    const targetCount = parseInt(savedCount, 10)
+    if (targetCount > 0 && targetCount < total.value) {
+      loadingMore.value = true
+      try {
+        const params = { limit: targetCount, offset: 0 }
+        if (filterSource.value) params.source = filterSource.value
+        if (filterLang.value) params.lang = filterLang.value
+        if (filterCategory.value) params.category = filterCategory.value
+        if (searchQuery.value.trim()) params.q = searchQuery.value.trim()
+        if (sortBy.value) params.sort_by = sortBy.value
+        if (dateFrom.value) params.date_from = dateFrom.value
+        if (dateTo.value) params.date_to = dateTo.value
+        
+        const res = await axios.get('/api/posts', { params })
+        posts.value = res.data.items
+        offset.value = posts.value.length
+        hasMore.value = posts.value.length < total.value
+
+        // Počkáme, až se DOM vykreslí
+        setTimeout(() => {
+          const targetEl = document.querySelector(`a[href="/posts/${savedId}"]`)
+          if (targetEl) {
+            targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          }
+        }, 300)
+      } catch (e) {
+        console.error(e)
+      } finally {
+        loadingMore.value = false
+      }
+    }
+  }
+}
+
+const clearScrollPosition = () => {
+  localStorage.removeItem('posts_scroll_id')
+  localStorage.removeItem('posts_loaded_count')
+}
+
+// ═══════════════════════════════════════════════════════════
+// NAČÍTÁNÍ DAT
+// ═══════════════════════════════════════════════════════════
+
 const loadSources = async () => {
   try {
     const res = await axios.get('/api/sources')
-    // Filtrujeme jen aktivní zdroje pro select box
     sources.value = res.data.filter(s => s.is_active)
   } catch (err) { console.error(err) }
 }
@@ -188,6 +293,7 @@ const loadPosts = async (append = false) => {
     
     total.value = res.data.total
     hasMore.value = posts.value.length < total.value
+    offset.value = posts.value.length // Aktualizujeme offset podle skutečného počtu
   } catch (err) {
     console.error(err)
   } finally {
@@ -198,7 +304,6 @@ const loadPosts = async (append = false) => {
 
 const loadMore = () => {
   if (loadingMore.value || !hasMore.value) return
-  offset.value += limit.value
   loadPosts(true)
 }
 
@@ -212,6 +317,8 @@ const handleScroll = () => {
 }
 
 const applyFilters = () => {
+  saveFilters()
+  clearScrollPosition() // Při změně filtrů zapomeneme pozici
   loadPosts(false)
 }
 
@@ -223,10 +330,14 @@ const resetFilters = () => {
   sortBy.value = 'desc'
   dateFrom.value = ''
   dateTo.value = ''
+  saveFilters()
+  clearScrollPosition()
   loadPosts(false)
 }
 
 watch([filterSource, filterLang, filterCategory, sortBy, dateFrom, dateTo], () => {
+  saveFilters()
+  clearScrollPosition()
   loadPosts(false)
 })
 
@@ -234,6 +345,8 @@ let searchTimeout = null
 watch(searchQuery, () => {
   clearTimeout(searchTimeout)
   searchTimeout = setTimeout(() => {
+    saveFilters()
+    clearScrollPosition()
     loadPosts(false)
   }, 500)
 })
@@ -266,10 +379,25 @@ const formatDate = (iso) => {
   return d.toLocaleDateString('cs-CZ') + ' ' + d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })
 }
 
+// ═══════════════════════════════════════════════════════════
+// ŽIVOTNÍ CYKLUS
+// ═══════════════════════════════════════════════════════════
+
 onMounted(async () => {
   axios.defaults.headers.common['Authorization'] = `Bearer ${localStorage.getItem('token')}`
+  
+  // 1. Načteme filtry z localStorage
+  loadFilters()
+  
+  // 2. Načteme zdroje a jazyky
   await Promise.all([loadSources(), loadLangs()])
-  loadPosts(false)
+  
+  // 3. Načteme první stránku článků
+  await loadPosts(false)
+  
+  // 4. Pokud se vracíme z detailu, obnovíme pozici
+  await restoreScrollPosition()
+  
   window.addEventListener('scroll', handleScroll)
 })
 
