@@ -1,41 +1,44 @@
 <template>
   <div class="min-h-screen bg-gray-900 text-white p-4 sm:p-6">
     <div class="flex flex-col sm:flex-row justify-between items-center mb-6 gap-4">
-      <h1 class="text-2xl font-bold text-cyan-400">Zdroje</h1>
-    </div>
+  <h1 class="text-2xl font-bold text-cyan-400">Zdroje</h1>
+  <router-link to="/sources/add" class="bg-cyan-600 hover:bg-cyan-500 px-4 py-2 rounded font-bold flex items-center gap-2">
+    <i class="fas fa-plus"></i> Přidat zdroj
+  </router-link>
+</div>
 
     <div class="bg-gray-800 rounded-lg overflow-hidden">
       <div class="hidden md:block">
         <table class="w-full text-left">
           <thead class="bg-gray-700 text-gray-400 text-sm uppercase">
-            <tr>
-              <th class="p-3">Název</th>
-              <th class="p-3">Doména</th>
-              <th class="p-3">Typ</th>
-              <th class="p-3">Šablona</th>
-              <th class="p-3 text-center">Celkem</th>
-              <th class="p-3 text-center">Za 24h</th>
-              <th class="p-3 text-center">Stav</th>
-              <th class="p-3 text-center">Akce</th>
-            </tr>
-          </thead>
+  <tr>
+    <th class="p-3">Název</th>
+    <th class="p-3 text-center">Poslední analýza</th>
+    <th class="p-3">Typ</th>
+    <th class="p-3">Šablona</th>
+    <th class="p-3 text-center">Celkem</th>
+    <th class="p-3 text-center">Za 24h</th>
+    <th class="p-3 text-center">Stav</th>
+  </tr>
+</thead>
           <tbody>
-            <tr v-for="source in sources" :key="source.id" class="border-b border-gray-700 hover:bg-gray-750">
-              <td class="p-3 font-bold"><router-link :to="`/sources/${source.id}/edit`" class="text-cyan-400 hover:text-cyan-300 hover:underline">{{ source.name }}</router-link></td>
-              <td class="p-3">{{ source.domain }}</td>
-              <td class="p-3">{{ source.type }}</td>
-              <td class="p-3">{{ source.template || 'standard' }}</td>
-              <td class="p-3 text-center text-cyan-400 font-bold">{{ stats.sources[source.name]?.total || 0 }}</td>
-              <td class="p-3 text-center text-green-400 font-bold">{{ stats.sources[source.name]?.last_24h || 0 }}</td>
-              <td class="p-3 text-center"><button @click="toggleSource(source)" :class="source.is_active ? 'bg-green-600 hover:bg-green-500' : 'bg-red-600 hover:bg-red-500'" class="px-3 py-1 rounded text-xs font-bold transition w-24">{{ source.is_active ? 'Aktivní' : 'Neaktivní' }}</button></td>
-              <td class="p-3 text-center">
-                <div class="flex items-center justify-center gap-2">
-                  <button @click="openDownloadModal(source.name)" class="bg-cyan-600 hover:bg-cyan-500 px-3 py-1 rounded text-xs font-bold" title="Stáhnout">Stáhnout</button>
-                  <button @click="deleteSource(source.id)" class="text-red-400 hover:text-red-300 text-lg" title="Smazat"><i class="fas fa-trash"></i></button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
+  <tr v-for="source in sources" :key="source.id" class="border-b border-gray-700 hover:bg-gray-750">
+    <td class="p-3 font-bold">
+      <router-link :to="`/sources/${source.id}/detail`" class="text-cyan-400 hover:text-cyan-300 hover:underline">{{ source.name }}</router-link>
+    </td>
+    <td class="p-3 text-center text-gray-300">
+      {{ stats.sources[source.name]?.last_analysis ? formatDate(stats.sources[source.name].last_analysis) : '—' }}
+    </td>
+    <td class="p-3">{{ source.type }}</td>
+    <td class="p-3">{{ source.template || 'standard' }}</td>
+    <td class="p-3 text-center text-cyan-400 font-bold">{{ stats.sources[source.name]?.total || 0 }}</td>
+    <td class="p-3 text-center text-green-400 font-bold">{{ stats.sources[source.name]?.last_24h || 0 }}</td>
+    <td class="p-3 text-center">
+      <button @click="toggleSource(source)" :class="source.is_active ? 'bg-green-600 hover:bg-green-500' : 'bg-red-600 hover:bg-red-500'" class="px-3 py-1 rounded text-xs font-bold transition w-24">{{ source.is_active ? 'Aktivní' : 'Neaktivní' }}</button>
+    </td>
+    <!-- ŽÁDNÝ DALŠÍ <td> ZDE! -->
+  </tr>
+</tbody>
         </table>
       </div>
       
@@ -43,7 +46,7 @@
       <div class="md:hidden space-y-4 p-4">
         <div v-for="source in sources" :key="source.id" class="bg-gray-700 rounded-lg p-4 flex flex-col gap-2">
           <div class="flex justify-between items-center">
-            <router-link :to="`/sources/${source.id}/edit`" class="text-cyan-400 hover:underline font-bold text-lg">{{ source.name }}</router-link>
+            <router-link :to="`/sources/${source.id}/detail`" class="text-cyan-400 hover:underline font-bold text-lg">{{ source.name }}</router-link>
             <button @click="deleteSource(source.id)" class="text-red-400 hover:text-red-300 text-lg"><i class="fas fa-trash"></i></button>
           </div>
           <div class="text-sm text-gray-400">{{ source.domain }} | {{ source.type }} | {{ source.template || 'standard' }}</div>
@@ -122,4 +125,10 @@ onMounted(() => {
   axios.defaults.headers.common['Authorization'] = `Bearer ${localStorage.getItem('token')}`
   loadData()
 })
+
+const formatDate = (iso) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return d.toLocaleDateString('cs-CZ') + ' ' + d.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })
+}
 </script>

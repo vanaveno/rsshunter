@@ -417,12 +417,6 @@ journalctl -u rsshunter-viewer -f
 *(Tento dokument si můžete zkopírovat a vložit do nového chatu jako úvodní kontext. Nový chat tak bude okamžitě vědět, jak rssHunter funguje, co má za sebou a jak komunikuje s FeedHunterem.)*
 
 
-vana@pc:~$ source ~/venv_fh/bin/activate
-export DATABASE_URL="postgresql://rsshunter:rsshunter_pass@odroid.local:5433/rsshunter"
-nohup ~/run_fh_loop.sh > ~/fh_loop.log 2>&1 &
-[1] 131458
-(venv_fh) vana@pc:~$ 
-
 
 cd /mnt/ssd_data/docker/rssHunter
 source venv/bin/activate
@@ -435,3 +429,8 @@ cd /mnt/ssd_data/docker/rssHunter
 source venv/bin/activate
 export DATABASE_URL="postgresql://rsshunter:rsshunter_pass@localhost:5433/rsshunter"
 nohup python ai_worker.py > ai_worker.log 2>&1 &
+
+vana@pc:~$ 
+source ~/venv_fh/bin/activate
+export DATABASE_URL="postgresql://rsshunter:rsshunter_pass@odroid.local:5433/rsshunter"
+nohup ~/run_fh_loop.sh > ~/fh_loop.log 2>&1 &

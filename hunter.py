@@ -1,13 +1,16 @@
 """
 hunter.py — RSS Hunter pro Odroid N2+ (ukládá přímo do PostgreSQL).
+Podporuje více RSS URL oddělených pomocí '|'.
 """
 
 import asyncio
 import hashlib
 import os
+import re
+import html
 import signal
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional
 
 import asyncpg
@@ -15,7 +18,8 @@ import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
-# Zkusíme importovat langdetect (pokud není, přeskočíme)
+CET = timezone(timedelta(hours=1))
+
 try:
     from langdetect import detect
     LANGDETECT_AVAILABLE = True
@@ -43,16 +47,31 @@ def article_id(entry) -> str:
 def parse_date(entry) -> Optional[datetime]:
     dt = entry.get("published_parsed") or entry.get("updated_parsed")
     if dt:
-        return datetime(*dt[:6], tzinfo=timezone.utc)
+        utc_dt = datetime(*dt[:6], tzinfo=timezone.utc)
+        return utc_dt.astimezone(CET)
     return None
+
+def clean_html_text(text: str) -> str:
+    """Odstraní HTML tagy a převede HTML entity na normální znaky."""
+    if not text:
+        return ""
+    # 1. Odstranění HTML tagů
+    text = re.sub(r'<[^>]+>', '', text)
+    # 2. Převod HTML entit (např. &mdash; -> —, &rsquo; -> ')
+    text = html.unescape(text)
+    # 3. Očištění přebytečných mezer
+    text = re.sub(r'\s+', ' ', text).strip()
+    return text
 
 def get_content(entry) -> str:
     if entry.get("content"):
         try:
-            return entry.content[0].get("value", "")[:10000]
+            raw = entry.content[0].get("value", "")[:10000]
         except (IndexError, AttributeError):
-            pass
-    return (entry.get("summary", "") or entry.get("description", ""))[:10000]
+            raw = ""
+    else:
+        raw = (entry.get("summary", "") or entry.get("description", ""))[:10000]
+    return clean_html_text(raw)
 
 def get_author(entry) -> str:
     author = entry.get("author", "").strip()
@@ -94,7 +113,6 @@ def get_categories(entry) -> str:
 # ═══════════════════════════════════════════════════════════
 
 def get_language(feed, entry, source: dict) -> str:
-    """Detekce jazyka v tomto pořadí: RSS → entry → doména → DB → text."""
     source_name = source.get("name", "")
     db_lang = source.get("language", "cs-CZ")
 
@@ -120,12 +138,18 @@ def get_language(feed, entry, source: dict) -> str:
         if source_name.endswith(".de"): return "de"
         if source_name.endswith(".cz"): return "cs"
         if source_name.endswith(".se"): return "sv"
-        if source_name.endswith(".no"): return "no"
+        if source_name.endswith(".no"): return "nb"
         if source_name.endswith(".dk"): return "da"
         if source_name.endswith(".fi"): return "fi"
         if source_name.endswith(".lv"): return "lv"
         if source_name.endswith(".lt"): return "lt"
         if source_name.endswith(".ee"): return "et"
+        if source_name.endswith(".es"): return "es"   # Španělsko
+        if source_name.endswith(".fr"): return "fr"   # Francie
+        if source_name.endswith(".it"): return "it"   # Itálie
+        if source_name.endswith(".pl"): return "pl"   # Polsko
+        if source_name.endswith(".ru"): return "ru"   # Rusko
+        if source_name.endswith(".ua"): return "uk"   # Ukrajina
         if source_name.endswith(".com") or source_name.endswith(".org") or source_name.endswith(".net"):
             return "en"
 
@@ -204,18 +228,14 @@ def _parse_szn_sections(url: str) -> dict[str, list[str]]:
 # ═══════════════════════════════════════════════════════════
 
 async def fetch_meta_tags(url: str) -> dict:
-    """Stáhne HTML a vytáhne meta description a keywords."""
     try:
         async with httpx.AsyncClient(follow_redirects=True, timeout=10) as client:
             resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             if resp.status_code != 200:
                 return {}
-
             soup = BeautifulSoup(resp.text, "html.parser")
-
             meta_desc = soup.find("meta", attrs={"name": "description"})
             meta_keywords = soup.find("meta", attrs={"name": "keywords"})
-
             return {
                 "meta_description": meta_desc["content"] if meta_desc and meta_desc.get("content") else None,
                 "meta_keywords": meta_keywords["content"] if meta_keywords and meta_keywords.get("content") else None,
@@ -225,80 +245,85 @@ async def fetch_meta_tags(url: str) -> dict:
         return {}
 
 # ═══════════════════════════════════════════════════════════
-# STAHOVÁNÍ ZDROJE
+# STAHOVÁNÍ ZDROJE (S PODPOROU VÍCE URL)
 # ═══════════════════════════════════════════════════════════
 
 async def fetch_source(conn, source: dict, limit: int = 0) -> int:
-    url = source.get("feed_xml") or source.get("base_url")
-    if not url:
+    urls_str = source.get("feed_xml") or source.get("base_url") or ""
+    if not urls_str:
+        return 0
+
+    urls = [u.strip() for u in urls_str.split("|") if u.strip()]
+    if not urls:
         return 0
 
     source_name = source["name"]
     template = source.get("template", "standard")
+    total_inserted = 0
 
-    szn_map = {}
-    if template == "szn":
-        szn_map = _parse_szn_sections(url)
-        if not szn_map:
-            print(f"[SZN] {source_name}: szn:sections se nepodařilo naparsovat, přeskakuji feed.")
-            return 0
+    for url in urls:
+        print(f"[FEED] {source_name} -> {url}")
 
-    feed = feedparser.parse(url, agent=AGENT)
-    entries = feed.entries
-    if limit > 0:
-        entries = entries[:limit]
-
-    inserted = 0
-    for e in entries:
-        link = e.get("link", "")
-        if not link:
-            continue
-
-        title = e.get("title", "").strip()
-        summary = (e.get("summary", "") or e.get("description", ""))[:1000]
-        content = get_content(e)
-        author = get_author(e)
-
+        szn_map = {}
         if template == "szn":
-            rss_categories = ",".join(szn_map.get(link, []))
-        else:
-            rss_categories = get_categories(e)
+            szn_map = _parse_szn_sections(url)
+            if not szn_map:
+                print(f"[SZN] {source_name}: szn:sections se nepodařilo naparsovat pro {url}, přeskakuji.")
+                continue
 
-        category_raw = f"{source.get('type', 'news')}:{rss_categories}" if rss_categories else source.get('type', 'news')
+        feed = feedparser.parse(url, agent=AGENT)
+        entries = feed.entries
+        if limit > 0:
+            entries = entries[:limit]
 
-        lang = get_language(feed, e, source)
+        for e in entries:
+            link = e.get("link", "")
+            if not link:
+                continue
 
-        published = parse_date(e)
-        fetched_at = datetime.now(timezone.utc)
+            title = e.get("title", "").strip()
+            
+            # Očištění summary
+            raw_summary = (e.get("summary", "") or e.get("description", ""))[:1000]
+            summary = clean_html_text(raw_summary)
+            
+            content = get_content(e)
+            author = get_author(e)
 
-        # Zde používáme datetime objekty přímo (ne stringy)
-        published_dt = published
-        fetched_at_dt = fetched_at
+            if template == "szn":
+                rss_categories = ",".join(szn_map.get(link, []))
+            else:
+                rss_categories = get_categories(e)
 
-        # Stáhni meta tagy z HTML
-        meta = await fetch_meta_tags(link)
+            category_raw = f"{source.get('type', 'news')}:{rss_categories}" if rss_categories else source.get('type', 'news')
 
-        try:
-            result = await conn.execute("""
-                INSERT INTO posts (
-                    id, source, title, link, summary, content, author,
-                    category_raw, lang, published, fetched_at, status,
-                    meta_description, meta_keywords
+            lang = get_language(feed, e, source)
+            published = parse_date(e)
+            fetched_at = datetime.now(CET)
+
+            meta = await fetch_meta_tags(link)
+
+            try:
+                result = await conn.execute("""
+                    INSERT INTO posts (
+                        id, source, title, link, summary, content, author,
+                        category_raw, lang, published, fetched_at, status,
+                        meta_description, meta_keywords
+                    )
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                    ON CONFLICT (id) DO NOTHING
+                """, 
+                    article_id(e), source_name, title, link, summary, content, author,
+                    category_raw, lang, published, fetched_at, 0,
+                    meta.get("meta_description"),
+                    meta.get("meta_keywords"),
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-                ON CONFLICT (id) DO NOTHING
-            """, 
-                article_id(e), source_name, title, link, summary, content, author,
-                category_raw, lang, published_dt, fetched_at_dt, 0,
-                meta.get("meta_description"),
-                meta.get("meta_keywords"),
-            )
-            if result == "INSERT 0 1":
-                inserted += 1
-        except Exception as ex:
-            print(f"[ERR] {source_name} / {title[:30]}: {ex}")
+                if result == "INSERT 0 1":
+                    total_inserted += 1
+            except Exception as ex:
+                print(f"[ERR] {source_name} / {title[:30]}: {ex}")
 
-    return inserted
+    return total_inserted
 
 # ═══════════════════════════════════════════════════════════
 # HLAVNÍ CYKLUS
@@ -306,7 +331,6 @@ async def fetch_source(conn, source: dict, limit: int = 0) -> int:
 
 async def run_once(dsn: str, limit: int = 0, only_active: bool = True, source_name: str = None):
     print(f"=== rssHunter | {datetime.now().isoformat(timespec='seconds')} ===")
-
     conn = await asyncpg.connect(dsn)
 
     query = "SELECT * FROM sources"
@@ -323,7 +347,6 @@ async def run_once(dsn: str, limit: int = 0, only_active: bool = True, source_na
         query += " WHERE " + " AND ".join(conditions)
 
     sources = await conn.fetch(query, *params)
-
     print(f"[INFO] Nalezeno {len(sources)} zdrojů (limit: {limit if limit > 0 else 'vše'}).")
 
     total_new = 0

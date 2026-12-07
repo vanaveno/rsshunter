@@ -14,6 +14,7 @@ from app.models.source import get_router as source_router
 from app.models.cause import get_router as cause_router
 from app.models.ai_bridge import get_router as ai_router
 from app.models.hunter_api import get_router as hunter_router
+from app.models.price import get_router as price_router
 
 
 @asynccontextmanager
@@ -77,6 +78,7 @@ app.include_router(source_router())
 app.include_router(post_router())
 app.include_router(user_router())
 app.include_router(hunter_router())
+app.include_router(price_router())
 
 
 @app.get("/health")

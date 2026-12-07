@@ -6,6 +6,11 @@ import PostDetail from '../views/PostDetail.vue'
 import Sources from '../views/Sources.vue'
 import SourceAdd from '../views/SourceAdd.vue'
 import SourceEdit from '../views/SourceEdit.vue'
+import SourceDetail from '../views/SourceDetail.vue' 
+import Causes from '../views/Causes.vue'
+import CauseAdd from '../views/CauseAdd.vue'
+import CauseEdit from '../views/CauseEdit.vue'
+import CauseDetail from '../views/CauseDetail.vue'
 
 const routes = [
   { path: '/login', component: Login, meta: { public: true } },
@@ -15,7 +20,12 @@ const routes = [
   { path: '/sources', component: Sources },
   { path: '/sources/add', component: SourceAdd },
   { path: '/sources/:id/edit', component: SourceEdit },
+  { path: '/sources/:id/detail', component: SourceDetail }, // <-- PŘIDÁNO
   { path: '/:pathMatch(.*)*', redirect: '/' },
+  { path: '/causes', component: Causes },
+  { path: '/causes/add', component: CauseAdd },
+  { path: '/causes/:id/edit', component: CauseEdit },
+  { path: '/causes/:id/detail', component: CauseDetail },
 ]
 
 const router = createRouter({

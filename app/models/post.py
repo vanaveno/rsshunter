@@ -12,6 +12,8 @@ from typing import Optional
 import httpx
 import trafilatura
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -34,7 +36,6 @@ class PostLikePayload(BaseModel):
 # ═══════════════════════════════════════════════════════════
 # ENDPOINTY
 # ═══════════════════════════════════════════════════════════
-
 @router.get("/api/posts")
 async def get_posts(
     request: Request,
@@ -48,6 +49,7 @@ async def get_posts(
     sort_by: Optional[str] = "desc",
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
+    like_status: Optional[int] = None,   # ← NOVÉ
     current_user=Depends(get_current_user),
 ):
     db = request.state.db
@@ -79,31 +81,50 @@ async def get_posts(
         params.append(f"%{category}%")
         idx += 1
 
+    # NOVÉ: filtr podle hodnocení
+    #   1  = 👍 líbí se
+    #  -1  = 👎 nelíbí se
+    #   0  = nehodnoceno (NULL nebo 0)
+    if like_status is not None:
+        if like_status == 0:
+            conditions.append("(like_status IS NULL OR like_status = 0)")
+        else:
+            conditions.append(f"like_status = ${idx}")
+            params.append(like_status)
+            idx += 1
+
+    # OPRAVA: ::date přetypuje string na datum přímo v SQL
     if date_from:
-        conditions.append(f"fetched_at >= ${idx}")
-        params.append(f"{date_from} 00:00:00")
+        conditions.append(f"COALESCE(published, fetched_at) >= ${idx}::date")
+        params.append(date_from)
         idx += 1
     if date_to:
-        conditions.append(f"fetched_at <= ${idx}")
-        params.append(f"{date_to} 23:59:59")
+        conditions.append(
+            f"COALESCE(published, fetched_at) <= ${idx}::date + interval '1 day' - interval '1 second'"
+        )
+        params.append(date_to)
         idx += 1
 
-    # Hledání – nyní včetně ID
-    if q:
-        safe_q = q.replace("'", "''")
-        search_sql = f"""
+    # Hledání – ID článku + české překlady (tx_*) i originální texty
+    if q and q.strip():
+        q_clean = q.strip()
+        conditions.append(f"""
             (
-                id::text ILIKE '%{safe_q}%'
-                OR COALESCE(title, '') ILIKE '%{safe_q}%'
-                OR COALESCE(summary, '') ILIKE '%{safe_q}%'
-                OR COALESCE(tx_title, '') ILIKE '%{safe_q}%'
-                OR COALESCE(tx_summary, '') ILIKE '%{safe_q}%'
-                OR COALESCE(author, '') ILIKE '%{safe_q}%'
-                OR COALESCE(meta_description, '') ILIKE '%{safe_q}%'
-                OR COALESCE(category_raw, '') ILIKE '%{safe_q}%'
+                id::text ILIKE ${idx}
+                OR COALESCE(tx_title, '') ILIKE ${idx}
+                OR COALESCE(tx_summary, '') ILIKE ${idx}
+                OR COALESCE(tx_content, '') ILIKE ${idx}
+                OR COALESCE(ai_summary, '') ILIKE ${idx}
+                OR COALESCE(title, '') ILIKE ${idx}
+                OR COALESCE(summary, '') ILIKE ${idx}
+                OR COALESCE(content, '') ILIKE ${idx}
+                OR COALESCE(author, '') ILIKE ${idx}
+                OR COALESCE(meta_description, '') ILIKE ${idx}
+                OR COALESCE(category_raw, '') ILIKE ${idx}
             )
-        """
-        conditions.append(search_sql)
+        """)
+        params.append(f"%{q_clean}%")
+        idx += 1
 
     where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -112,13 +133,12 @@ async def get_posts(
     order = "DESC" if sort_by == "desc" else "ASC"
     query = f"""
         SELECT * FROM posts{where}
-        ORDER BY fetched_at {order}
+        ORDER BY COALESCE(published, fetched_at) {order}, id {order}
         LIMIT ${idx} OFFSET ${idx + 1}
     """
     rows = await db.fetch(query, *params, limit, offset)
 
     items = [dict(r) for r in rows]
-    random.shuffle(items) # Promícháme, aby se zdroje střídaly
 
     return {
         "items": items,
@@ -234,8 +254,7 @@ async def get_post(post_id: str, request: Request, current_user=Depends(get_curr
 @router.put("/api/posts/{post_id}/like")
 async def like_post(post_id: str, payload: PostLikePayload, request: Request, current_user=Depends(get_current_user)):
     db = request.state.db
-    
-    # 1. Uložení stavu (původní logika)
+
     if payload.like_status == 1:
         priority = 1
         result = await db.execute(
@@ -248,22 +267,20 @@ async def like_post(post_id: str, payload: PostLikePayload, request: Request, cu
             "UPDATE posts SET like_status = $1, priority = $2, disliked_at = NOW() WHERE id = $3",
             payload.like_status, priority, post_id
         )
-        
-        # 🚨 NOVÉ: Spustíme učení na pozadí (aby to neblokovalo odpověď)
         post = await db.fetchrow("SELECT source, title, summary, ai_summary FROM posts WHERE id = $1", post_id)
         if post:
-            asyncio.create_task(learn_from_dislike(dict(post), db))
-            
+            asyncio.create_task(learn_from_dislike(dict(post), request.app.state.pool))
     else:
+        # 0 = neutrál (toggle zpět) — vymažeme i disliked_at
         priority = 2
         result = await db.execute(
             "UPDATE posts SET like_status = $1, priority = $2, disliked_at = NULL WHERE id = $3",
             payload.like_status, priority, post_id
         )
-        
+
     if result == "UPDATE 0":
         raise HTTPException(status_code=404, detail="Článek nenalezen")
-        
+
     return {"message": "Hodnocení uloženo", "like_status": payload.like_status, "priority": priority}
 
 @router.put("/api/posts/{post_id}/content")
@@ -358,7 +375,7 @@ async def fetch_full_content(post_id: str, request: Request, current_user=Depend
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://192.168.1.56:11435")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
 
-async def learn_from_dislike(post: dict, db):
+async def learn_from_dislike(post: dict, pool):
     """Pošle článek Ollamě, aby zjistila, co uživatele nezajímá, a uloží to jako pravidlo."""
     title = post.get("title") or ""
     summary = post.get("ai_summary") or post.get("summary") or ""
@@ -385,15 +402,60 @@ Vrať POUZE to slovo/frázi, nic jiného. Např.: "sport", "reklama na léky", "
                     rule_pattern = data.get("response", "").strip().strip('"').lower()
                     
                     if rule_pattern and len(rule_pattern) < 50:
-                        # Uložíme pravidlo do DB
-                        await db.execute("""
-                            INSERT INTO ai_rules (source_name, pattern, reason) 
-                            VALUES ($1, $2, $3)
-                        """, source, rule_pattern, f"Odvozeno z článku: {title[:50]}")
-                        print(f"[UČENÍ] Uloženo pravidlo: '{rule_pattern}' pro zdroj {source}")
+                        # Vytvoříme nové připojení z poolu
+                        async with pool.acquire() as conn:
+                            await conn.execute("""
+                                INSERT INTO ai_rules (source_name, pattern, reason) 
+                                VALUES ($1, $2, $3)
+                            """, source, rule_pattern, f"Odvozeno z článku: {title[:50]}")
+                            print(f"[UČENÍ] Uloženo pravidlo: '{rule_pattern}' pro zdroj {source}")
     except Exception as e:
         print(f"[UČENÍ CHYBA] {e}")
 
+        
+@router.post("/api/posts/{post_id}/chat")
+async def chat_with_post(post_id: str, request: Request, current_user=Depends(get_current_user)):
+    db = request.state.db
+    body = await request.json()
+    user_message = body.get("message", "").strip()
+    
+    if not user_message:
+        raise HTTPException(status_code=400, detail="Prázdná zpráva")
+    
+    # Vezmeme článek
+    post = await db.fetchrow("SELECT title, ai_summary, content FROM posts WHERE id = $1", post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Článek nenalezen")
+    
+    # Sestavíme prompt
+    prompt = f"""Jsi asistent, který pomáhá rozebírat novinový článek.
+    
+Titulek: {post['title']}
+AI shrnutí: {post['ai_summary'] or ''}
+Obsah: {post['content'][:2000] if post['content'] else ''}
+
+Uživatel se ptá: {user_message}
+
+Odpověz česky, stručně a k věci."""
+    
+    OLLAMA_URL = os.getenv("OLLAMA_URL", "http://192.168.1.56:11435")
+    OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma3:4b")
+    
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            resp = await client.post(
+                f"{OLLAMA_URL}/api/generate",
+                json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False, "options": {"temperature": 0.3}}
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                answer = data.get("response", "").strip()
+            else:
+                raise HTTPException(status_code=500, detail=f"Ollama HTTP {resp.status_code}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Chyba Ollama: {str(e)}")
+    
+    return {"answer": answer}
 
 def get_router():
     return router
